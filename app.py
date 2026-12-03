@@ -9,8 +9,11 @@ from PIL import Image
 from sklearn.neighbors import NearestNeighbors
 from eslestir import gorselden_muzige, sinirla
 from ozellikler import parlaklik_doygunluk, renk_sicakligi, kontrast, canli_oran
+from gorsel_adimlari import baskin_renkler, palet_resmi, kenar_haritasi, hsv_kanallari, cizgi_yonleri, esikleme, nesne_tani
+from ozellik_seti import tum_ozellikler
 
-GERI_BILDIRIM = "data/geri_bildirim.csv"
+GERI_BILDIRIM = "data/geri_bildirim_v2.csv"
+FORMUL_SURUMU = "v1"
 
 @st.cache_data
 def sarkilari_yukle():
@@ -106,6 +109,41 @@ if dosya is not None:
     st.write("Bu görsel " + aciklama(doygunluk, parlaklik, sicaklik, kon) + ".")
     st.write(f"Bu yüzden hedef neşe (valence): **{v:.2f}**, enerji: **{e:.2f}**")
 
+    with st.expander("İşlem adımlarını göster"):
+        st.markdown("**1. Orijinal ve kenar haritası (Canny)**")
+        s1, s2 = st.columns(2)
+        s1.image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), caption="Orijinal", width="stretch")
+        s2.image(kenar_haritasi(img), caption="Kenarlar", width="stretch")
+        st.markdown("**2. HSV kanalları**")
+        h_k, s_k, v_k = hsv_kanallari(img)
+        k1, k2, k3 = st.columns(3)
+        k1.image(h_k, caption="Ton (H)", width="stretch")
+        k2.image(s_k, caption="Doygunluk (S)", width="stretch")
+        k3.image(v_k, caption="Parlaklık (V)", width="stretch")
+        st.markdown("**3. Baskın renkler (k-means)**")
+        renkler, oranlar = baskin_renkler(img)
+        st.image(palet_resmi(renkler, oranlar), width="stretch")
+        st.markdown("**4. Çizgi yönleri (Hough)**")
+        yonler, cizili, adet = cizgi_yonleri(img)
+        c1, c2 = st.columns(2)
+        c1.image(cv2.cvtColor(cizili, cv2.COLOR_BGR2RGB), caption=f"{adet} çizgi bulundu", width="stretch")
+        c2.bar_chart(pd.DataFrame({"oran": list(yonler.values())}, index=list(yonler.keys())))
+        st.markdown("**5. Eşikleme (Otsu, uyarlanabilir, parlak bölgeler)**")
+        esik, otsu, adaptif, parlak_b, parlak_oran, parlak_sayi = esikleme(img)
+        e1, e2, e3 = st.columns(3)
+        e1.image(otsu, caption=f"Otsu (eşik {esik})", width="stretch")
+        e2.image(adaptif, caption="Uyarlanabilir", width="stretch")
+        e3.image(parlak_b, caption=f"Parlak bölgeler: {parlak_sayi} adet, %{parlak_oran * 100:.1f}", width="stretch")
+        st.markdown("**6. Nesne tanıma (YOLO)**")
+        with st.spinner("Nesneler aranıyor..."):
+            nesneler, kutulu = nesne_tani(img)
+        n1, n2 = st.columns(2)
+        n1.image(cv2.cvtColor(kutulu, cv2.COLOR_BGR2RGB), caption=f"{len(nesneler)} nesne bulundu", width="stretch")
+        if nesneler:
+            n2.bar_chart(pd.Series(nesneler).value_counts())
+        else:
+            n2.write("Hiçbir nesne bulunamadı.")
+
     st.subheader("Önerilen şarkılar")
     idx = model.kneighbors([[v, e]], n_neighbors=5, return_distance=False)[0]
     oneriler = sarkilar.iloc[idx]
@@ -128,23 +166,20 @@ if dosya is not None:
                 if uyum is None:
                     st.warning("Bir puan seç.")
                 else:
-                    kaydet(
-                        {
-                            "zaman": pd.Timestamp.now().isoformat(timespec="seconds"),
-                            "kullanici": st.session_state["kullanici"],
-                            "dosya": dosya.name,
-                            "hedef_valence": round(v, 3),
-                            "hedef_energy": round(e, 3),
-                            "parlaklik": round(parlaklik, 3),
-                            "doygunluk": round(doygunluk, 3),
-                            "sicaklik": round(sicaklik, 3),
-                            "kontrast": round(kon, 3),
-                            "canli_oran": round(canli, 3),
-                            "algi_enerji": e_algi,
-                            "algi_nese": n_algi,
-                            "uyum": uyum,
-                            "oneriler": ";".join(oneriler["track_id"]),
-                        }
-                    )
+                    satir = {
+                        "zaman": pd.Timestamp.now().isoformat(timespec="seconds"),
+                        "kullanici": st.session_state["kullanici"],
+                        "dosya": dosya.name,
+                        "formul_surumu": FORMUL_SURUMU,
+                        "hedef_valence": round(v, 3),
+                        "hedef_energy": round(e, 3),
+                        "algi_enerji": e_algi,
+                        "algi_nese": n_algi,
+                        "uyum": uyum,
+                        "oneriler": ";".join(oneriler["track_id"]),
+                    }
+                    for ad, deger in tum_ozellikler(img).items():
+                        satir["oz_" + ad] = round(float(deger), 4)
+                    kaydet(satir)
                     st.session_state[kayit_anahtar] = True
                     st.rerun()

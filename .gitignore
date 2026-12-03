@@ -1,2 +1,4 @@
 __pycache__/
 data/tracks.csv
+*.pt
+data/nesne_cikti.jpg
