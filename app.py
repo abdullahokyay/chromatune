@@ -1,5 +1,6 @@
 import io
 import os
+import random
 import uuid
 import cv2
 import numpy as np
@@ -8,12 +9,12 @@ import streamlit as st
 from PIL import Image
 from sklearn.neighbors import NearestNeighbors
 from eslestir import gorselden_muzige, sinirla
-from ozellikler import parlaklik_doygunluk, renk_sicakligi, kontrast, canli_oran
+from ozellikler import oku, parlaklik_doygunluk, renk_sicakligi, kontrast, canli_oran
 from gorsel_adimlari import baskin_renkler, palet_resmi, kenar_haritasi, hsv_kanallari, cizgi_yonleri, esikleme, nesne_tani
 from ozellik_seti import tum_ozellikler
+from formul import enerji_v2
 
-GERI_BILDIRIM = "data/geri_bildirim_v2.csv"
-FORMUL_SURUMU = "v1"
+GERI_BILDIRIM = "data/geri_bildirim_v3.csv"
 
 @st.cache_data
 def sarkilari_yukle():
@@ -52,22 +53,38 @@ if "kullanici" not in st.session_state:
     st.session_state["kullanici"] = uuid.uuid4().hex[:8]
 
 st.title("chromatune")
-st.write("Görsel yükle, ona uygun Türkçe şarkıları bulalım.")
+st.write("Görsel seç ya da yükle, ona uygun Türkçe şarkıları bulalım.")
 
 test_modu = st.sidebar.checkbox("Test modu (önce soruları sor, cevapları kaydet)", value=True)
 
 sarkilar = sarkilari_yukle()
 model = NearestNeighbors().fit(sarkilar[["valence", "energy"]].values)
+ornekler = sorted(a for a in os.listdir("anket") if a.lower().endswith(".jpg"))
 
-dosya = st.file_uploader("Görsel seç", type=["jpg", "jpeg", "png", "webp", "avif"])
+kaynak = st.radio("Görsel kaynağı", ["Hazır örneklerden seç", "Kendi görselimi yükle"], horizontal=True)
 
-if dosya is not None:
-    img = goruntu_coz(dosya)
-    if img is None:
-        st.error("Bu görsel okunamadı, başka bir dosya dene.")
-        st.stop()
+img = None
+ad = None
+fid = None
+
+if kaynak == "Kendi görselimi yükle":
+    dosya = st.file_uploader("Görsel seç", type=["jpg", "jpeg", "png", "webp", "avif"])
+    if dosya is not None:
+        img = goruntu_coz(dosya)
+        if img is None:
+            st.error("Bu görsel okunamadı, başka bir dosya dene.")
+            st.stop()
+        ad = dosya.name
+        fid = "yukle_" + str(dosya.file_id)
+else:
+    secim = st.selectbox("Örnek görsel", ornekler, index=None, placeholder="Bir görsel seç")
+    if secim is not None:
+        img = oku(os.path.join("anket", secim))
+        ad = secim
+        fid = "ornek_" + secim
+
+if img is not None:
     st.image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), width="stretch")
-    fid = str(dosya.file_id)
 
     if test_modu:
         algi_anahtar = "algi_" + fid
@@ -86,11 +103,28 @@ if dosya is not None:
             st.stop()
         e_algi, n_algi = st.session_state[algi_anahtar]
 
+    surum_anahtar = "surum_" + fid
+    if surum_anahtar not in st.session_state:
+        st.session_state[surum_anahtar] = random.choice(["v1", "v2"])
+    surum = st.session_state[surum_anahtar]
+
+    nesne_anahtar = "nesne_" + fid
+    if nesne_anahtar not in st.session_state:
+        with st.spinner("Görsel inceleniyor..."):
+            st.session_state[nesne_anahtar] = nesne_tani(img)
+    nesneler, kutulu = st.session_state[nesne_anahtar]
+    kisi = nesneler.count("person")
+
     doygunluk, parlaklik = parlaklik_doygunluk(img)
     sicaklik = renk_sicakligi(img)
     kon = kontrast(img)
     canli = canli_oran(img)
-    v, e = gorselden_muzige(img)
+    v1_nese, v1_enerji = gorselden_muzige(img)
+    v2_enerji = enerji_v2(kisi, kon)
+    if surum == "v1":
+        v, e = v1_nese, v1_enerji
+    else:
+        v, e = v1_nese, v2_enerji
 
     st.subheader("Görselden ne çıkardık?")
     ozellikler = pd.DataFrame(
@@ -135,8 +169,6 @@ if dosya is not None:
         e2.image(adaptif, caption="Uyarlanabilir", width="stretch")
         e3.image(parlak_b, caption=f"Parlak bölgeler: {parlak_sayi} adet, %{parlak_oran * 100:.1f}", width="stretch")
         st.markdown("**6. Nesne tanıma (YOLO)**")
-        with st.spinner("Nesneler aranıyor..."):
-            nesneler, kutulu = nesne_tani(img)
         n1, n2 = st.columns(2)
         n1.image(cv2.cvtColor(kutulu, cv2.COLOR_BGR2RGB), caption=f"{len(nesneler)} nesne bulundu", width="stretch")
         if nesneler:
@@ -157,7 +189,7 @@ if dosya is not None:
     if test_modu:
         kayit_anahtar = "kayit_" + fid
         if st.session_state.get(kayit_anahtar):
-            st.success("Cevapların kaydedildi, teşekkürler! Yeni bir görsel yükleyebilirsin.")
+            st.success("Cevapların kaydedildi, teşekkürler! Başka bir görsel deneyebilirsin.")
         else:
             with st.form("uyum_formu_" + fid):
                 uyum = st.radio("Bu şarkılar görsele uydu mu? (1 = hiç, 5 = çok)", [1, 2, 3, 4, 5], index=None, horizontal=True)
@@ -169,17 +201,20 @@ if dosya is not None:
                     satir = {
                         "zaman": pd.Timestamp.now().isoformat(timespec="seconds"),
                         "kullanici": st.session_state["kullanici"],
-                        "dosya": dosya.name,
-                        "formul_surumu": FORMUL_SURUMU,
+                        "kaynak": "ornek" if fid.startswith("ornek_") else "yukleme",
+                        "dosya": ad,
+                        "formul_surumu": surum,
                         "hedef_valence": round(v, 3),
                         "hedef_energy": round(e, 3),
+                        "hedef_energy_v1": round(v1_enerji, 3),
+                        "hedef_energy_v2": round(v2_enerji, 3),
                         "algi_enerji": e_algi,
                         "algi_nese": n_algi,
                         "uyum": uyum,
                         "oneriler": ";".join(oneriler["track_id"]),
                     }
-                    for ad, deger in tum_ozellikler(img).items():
-                        satir["oz_" + ad] = round(float(deger), 4)
+                    for ozellik_adi, deger in tum_ozellikler(img, nesneler).items():
+                        satir["oz_" + ozellik_adi] = round(float(deger), 4)
                     kaydet(satir)
                     st.session_state[kayit_anahtar] = True
                     st.rerun()

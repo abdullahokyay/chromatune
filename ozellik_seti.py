@@ -1,14 +1,15 @@
 from ozellikler import parlaklik_doygunluk, renk_sicakligi, kontrast, canli_oran, kenar_yogunlugu
 from gorsel_adimlari import cizgi_yonleri, esikleme, baskin_renkler, isik_lekeleri, nesne_tani
 
-def tum_ozellikler(img):
+def tum_ozellikler(img, nesneler=None):
+    if nesneler is None:
+        nesneler, _ = nesne_tani(img)
     doygunluk, parlaklik = parlaklik_doygunluk(img)
     yonler, _, cizgi_adedi = cizgi_yonleri(img)
     guven = min(1.0, cizgi_adedi / 20)
     _, _, _, _, beyaz_oran, _ = esikleme(img)
     renkler, oranlar = baskin_renkler(img)
     isik_oran, isik_sayi, _ = isik_lekeleri(img)
-    nesneler, _ = nesne_tani(img)
     return {
         "parlaklik": parlaklik,
         "doygunluk": doygunluk,
